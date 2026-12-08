@@ -1,0 +1,101 @@
+name: PhotoGenerator AI 2.0 Local
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Fetch pinned upstream and verified native engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch v2.4.3 https://github.com/xororz/local-dream.git upstream
+          test "$(git -C upstream rev-parse --short=7 HEAD)" = 441e074
+          curl --fail --location --retry 3 -o original.apk https://github.com/xororz/local-dream/releases/download/v2.4.3/LocalDream_armv8a_2.4.3_with_filter.apk
+          echo '85d8adaea15de19946c41be84c5f2a772a218b21dc3d4bdcb8ce8de4ed506d5a  original.apk' | sha256sum -c -
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          from zipfile import ZipFile
+          import shutil
+          dest=Path('upstream/app/src/main')
+          with ZipFile('original.apk') as z:
+              for i in z.infolist():
+                  p=PurePosixPath(i.filename)
+                  if i.is_dir() or p.is_absolute() or '..' in p.parts: continue
+                  if p.parts[0]=='assets': out=dest.joinpath(*p.parts)
+                  elif p.parts[:2]==('lib','arm64-v8a'):
+                      out=dest.joinpath('jniLibs',*p.parts[1:])
+                  else: continue
+                  out.parent.mkdir(parents=True,exist_ok=True)
+                  with z.open(i) as a, out.open('wb') as b: shutil.copyfileobj(a,b)
+          assert (dest/'jniLibs/arm64-v8a/libstable_diffusion_core.so').stat().st_size>100000
+          PY
+      - name: Apply PhotoGenerator branding and Russian labels
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re, xml.etree.ElementTree as ET
+          app=Path('upstream/app')
+          src=app/'src/main'
+          res=src/'res'
+          name='PhotoGenerator AI 2.0 Local'
+          for f in res.glob('values*/strings.xml'):
+              s=f.read_text(); s=re.sub(r'(<string name="app_name">).*?(</string>)',lambda m:m[1]+name+m[2],s); f.write_text(s)
+          translations={
+              'app_name':name,'settings':'Настройки','confirm':'Подтвердить','cancel':'Отмена','save':'Сохранить','back':'Назад','close':'Закрыть','delete':'Удалить','delete_model':'Удалить модель','yes':'Да','no':'Нет','got_it':'Понятно','about_app':'О приложении','help':'Помощь','available_models':'Доступные модели','download_settings':'Настройки загрузки','download':'Скачать','downloaded':'Загружено','download_done':'Загрузка завершена','download_model':'Скачать модель','cpu_models':'Модели CPU','npu_models':'Модели NPU','no_cpu_models':'Нет моделей','no_npu_models':'Нет моделей','prompt_settings':'Описание','advanced_settings':'Дополнительно','advanced_settings_title':'Дополнительные настройки','image_prompt':'Описание изображения (лучше на английском)','negative_prompt':'Что исключить','generate_image':'Создать фото','generating':'Генерация изображения','no_results':'Пока нет результатов','no_results_hint':'Создайте первое изображение','go_to_generate':'Создать','prompt_tab':'Промпт','result_tab':'Результат','history_tab':'История','no_history':'История пуста','generation_params_title':'Параметры генерации','generation_params':'Параметры генерации','steps':'Шаги: %d','cfg_scale':'CFG: %.1f','image_size':'Размер: %1$dx%2$d','random_seed':'Seed (необязательно)','batch_count':'Количество: %d','reset':'Сбросить','image_saved':'Изображение сохранено в галерею','loading_model':'Загрузка модели…','file_manager':'Файлы','general_settings':'Общие настройки','feature_settings':'Функции','custom_model':'Своя модель','add_custom_model':'Добавить модель','add_image':'Добавить фото','save_image':'Сохранить фото','clear_image':'Убрать фото','image_upscale':'Увеличить изображение','upscale':'Увеличить','upscaling_image':'Увеличение изображения…','select_upscaler_model':'Выбрать модель увеличения','upscaler_anime':'Аниме','upscaler_realistic':'Реализм','resolution':'Разрешение','scheduler':'Планировщик','loading_files':'Загрузка файлов…','download_failed':'Ошибка загрузки','download_complete':'Загрузка завершена','backend_failed':'Не удалось запустить движок. Проверьте память и совместимость устройства.','error_generation_failed':'Ошибка генерации: %s','error_download_failed':'Ошибка загрузки: %s','must_read':'PhotoGenerator AI 2.0 Local — некоммерческая адаптация Local Dream v2.4.3 (xororz), лицензия CC BY-NC 4.0. Для Samsung Galaxy A12 начните с CPU и модели SD1.5. После загрузки модели генерация может работать без интернета. Исходный проект: https://github.com/xororz/local-dream'
+          }
+          available={e.attrib.get('name') for e in ET.parse(res/'values/strings.xml').getroot() if e.tag=='string'}
+          out=res/'values-ru'/'photogenerator.xml'; out.parent.mkdir(exist_ok=True)
+          existing=set()
+          for f in out.parent.glob('*.xml'):
+              if f==out:continue
+              existing.update(e.attrib.get('name') for e in ET.parse(f).getroot() if e.tag=='string')
+          root=ET.Element('resources')
+          for k,v in translations.items():
+              if k in available and k not in existing: ET.SubElement(root,'string',name=k).text=v
+          ET.indent(root); ET.ElementTree(root).write(out,encoding='utf-8',xml_declaration=True)
+          drawable=res/'drawable'/'photogenerator_icon.xml'; drawable.parent.mkdir(exist_ok=True)
+          drawable.write_text('''<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+          <path android:fillColor="#10172E" android:pathData="M0,0H108V108H0Z"/>
+          <path android:fillColor="#5837CE" android:pathData="M54,12L88,39L73,78L54,96L23,70L19,39Z"/>
+          <path android:fillColor="#A99BFF" android:pathData="M54,12L37,43L71,43Z"/>
+          <path android:fillColor="#36A5FA" android:pathData="M19,39L37,43L54,96L23,70Z"/>
+          <path android:fillColor="#D4C9FF" android:pathData="M37,43L71,43L54,96Z"/>
+          <path android:fillColor="#8158F2" android:pathData="M71,43L88,39L73,78L54,96Z"/>
+          <path android:strokeColor="#FFFFFF" android:strokeWidth="2" android:fillColor="#00000000" android:pathData="M54,12L88,39L73,78L54,96L23,70L19,39Z M19,39L37,43L71,43L88,39 M37,43L54,12L71,43L54,96Z M13,13L13,27 M6,20L20,20 M92,77L92,91 M85,84L99,84"/>
+          </vector>''')
+          manifest=src/'AndroidManifest.xml'; s=manifest.read_text().replace('@mipmap/ic_launcher_round','@drawable/photogenerator_icon').replace('@mipmap/ic_launcher','@drawable/photogenerator_icon'); manifest.write_text(s)
+          gradle=app/'build.gradle.kts'; s=gradle.read_text().replace('versionName = "2.4.3"','versionName = "2.0-local"'); gradle.write_text(s)
+          (src/'assets'/'PhotoGenerator-NOTICE.txt').write_text('PhotoGenerator AI 2.0 Local\nNoncommercial adaptation of Local Dream v2.4.3 by xororz. Changes: launcher branding and partial Russian localization. CC BY-NC 4.0. https://github.com/xororz/local-dream/tree/v2.4.3\nhttps://creativecommons.org/licenses/by-nc/4.0/\nNative engine and assets from official filtered release, unchanged. Third-party libraries and models retain their licenses.\n')
+          PY
+      - name: Build debug APK
+        working-directory: upstream
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleFilterDebug
+          mkdir -p ../output
+          mapfile -t apks < <(find app/build/outputs/apk/filter/debug -name '*.apk')
+          test "${#apks[@]}" -eq 1
+          cp "${apks[0]}" ../output/PhotoGenerator-AI-2.0-Local.apk
+          cp LICENSE ../output/UPSTREAM-LICENSE.txt
+          cp app/src/main/assets/PhotoGenerator-NOTICE.txt ../output/NOTICE.txt
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose ../output/PhotoGenerator-AI-2.0-Local.apk
+          cd ../output
+          sha256sum PhotoGenerator-AI-2.0-Local.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhotoGenerator-AI-2.0-Local
+          path: output/
+          if-no-files-found: error
