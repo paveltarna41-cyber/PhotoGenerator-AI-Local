@@ -83,7 +83,7 @@ jobs:
         run: |
           sed -i 's/versionName = "2.0-local"/versionName = "2.4.3"/' upstream/app/build.gradle.kts
           python3 "background-ultra-patch-2.2(1).py" upstream
-          python3 memory-ultra-2.3.py upstream/app
+          python3 memory-ultra-2.3.py upstream
       - name: Build debug APK
         working-directory: upstream
         shell: bash
